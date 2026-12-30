@@ -15,15 +15,27 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { keyPath, pagesUrl } from './config.js';
+import { keyPath, pagesUrl, repoSlug } from './config.js';
 import {
+  compareRevisions,
+  compareVersions,
   packages,
   parseOwnAssetName,
   parseUpstreamTag,
   rpmFileName,
   selectAsset,
+  selectRetainedAssets,
   validateDigest,
 } from './packages.js';
+import {
+  downloadAsset,
+  ensureRelease,
+  listAssets,
+  listReleases,
+  preflightUploads,
+  uploadAsset,
+  verifyUploadedAsset,
+} from './releases.js';
 import {
   buildRpm,
   inspectRpm,
@@ -244,6 +256,44 @@ function sortJsonKeys(value) {
 export function writeResultFile(resultPath, result) {
   mkdirSync(dirname(resultPath), { recursive: true });
   writeFileSync(resultPath, `${JSON.stringify(sortJsonKeys(result), null, 2)}\n`);
+}
+
+export function planPackageWork({ pkg, version, publishedEntry, existingAssets }) {
+  if (publishedEntry) {
+    const versionOrder = compareVersions(version, publishedEntry.version);
+    if (
+      versionOrder < 0 ||
+      (versionOrder === 0 &&
+        compareRevisions(pkg.revision, publishedEntry.revision) < 0)
+    ) {
+      return { status: 'skip', missingArches: [] };
+    }
+  }
+
+  const desiredAssets = new Set(
+    (existingAssets ?? []).filter((name) => {
+      const parsed = parseOwnAssetName(name, pkg);
+      return (
+        parsed !== null &&
+        parsed.version === version &&
+        parsed.revision === pkg.revision
+      );
+    }),
+  );
+  const missingArches = Object.keys(pkg.arches).filter(
+    (arch) => !desiredAssets.has(rpmFileName(pkg, version, pkg.revision, arch)),
+  );
+
+  if (
+    publishedEntry &&
+    compareVersions(version, publishedEntry.version) === 0 &&
+    compareRevisions(pkg.revision, publishedEntry.revision) === 0 &&
+    missingArches.length === 0
+  ) {
+    return { status: 'unchanged', missingArches: [] };
+  }
+
+  return { status: 'build', missingArches };
 }
 
 export async function fetchLatestRelease(pkg, fetchImpl = fetch, token) {
@@ -467,6 +517,430 @@ function createSigner(privateKey) {
   }
 }
 
+export async function buildArchRpm({
+  root,
+  pkg,
+  version,
+  arch,
+  asset,
+  packageWorkDir,
+  outputDir,
+  fetchImpl = fetch,
+  token,
+  verifySignature = verifyUpstreamSignature,
+  signer = null,
+  publicKeyPath = null,
+}) {
+  const upstreamKeyPath = join(root, 'pgp', 'upstream-release.asc');
+  const gpgEnv = signer?.gnupgHome
+    ? { ...process.env, GNUPGHOME: signer.gnupgHome }
+    : process.env;
+  try {
+    const digest = validateDigest(asset.digest);
+    const archivePath = join(packageWorkDir, `${arch}.tar.gz`);
+    await downloadUpstream(
+      asset.browser_download_url,
+      archivePath,
+      fetchImpl,
+      token,
+    );
+    await verifySha256(archivePath, digest);
+    const extractDir = join(packageWorkDir, `${arch}-extract`);
+    extractTarball(archivePath, extractDir);
+    const { binaryPath, signaturePath, licensePath } = resolveExtracted(
+      extractDir,
+      pkg.binary,
+    );
+    await verifySignature({
+      binaryPath,
+      signaturePath,
+      keyPath: upstreamKeyPath,
+      fingerprint: pkg.upstreamFingerprint,
+    });
+    const rpmBuildDir = mkdtempSync(join(packageWorkDir, `${arch}-build-`));
+    const builtPath = buildRpm({
+      pkg,
+      version,
+      release: pkg.revision,
+      arch,
+      binaryPath,
+      licensePath,
+      rootDir: join(root, 'packaging', pkg.name, 'root'),
+      workDir: rpmBuildDir,
+    });
+    inspectRpm(builtPath);
+    if (signer) {
+      if (!publicKeyPath) {
+        throw new Error('public key path is required when signing packages');
+      }
+      signRpm(builtPath, signer.keyId, gpgEnv);
+      verifyRpmSignature(builtPath, publicKeyPath);
+    }
+    const assetName = rpmFileName(pkg, version, pkg.revision, arch);
+    const rpmPath = join(outputDir, assetName);
+    copyFileSync(builtPath, rpmPath);
+    const digestHex = createHash('sha256')
+      .update(readFileSync(rpmPath))
+      .digest('hex');
+    return { arch, assetName, rpmPath, digest: digestHex };
+  } catch (error) {
+    const message = error?.message ?? String(error);
+    if (message.startsWith(`${pkg.name} ${arch}`)) {
+      throw error;
+    }
+    throw new Error(`${pkg.name} ${arch}: ${message}`);
+  }
+}
+
+function packageScopedError(name, error) {
+  const message = error?.message ?? String(error);
+  if (message.startsWith(`${name} `) || message.startsWith(`${name}:`)) {
+    return message;
+  }
+  return `${name}: ${message}`;
+}
+
+export async function publishPackages({
+  root,
+  versionsState = {},
+  assetsState = {},
+  outputDir,
+  workDir,
+  fetchImpl = fetch,
+  token,
+  verifySignature = verifyUpstreamSignature,
+  signer = null,
+  publicKeyPath = null,
+  warn = console.warn,
+}) {
+  mkdirSync(outputDir, { recursive: true });
+  mkdirSync(workDir, { recursive: true });
+
+  const entries = [];
+  for (const pkg of packages) {
+    const entry = {
+      pkg,
+      name: pkg.name,
+      version: null,
+      revision: pkg.revision,
+      status: 'failed',
+      errors: [],
+      rpms: [],
+      desiredTag: null,
+      planned: [],
+      pendingStateUpdate: false,
+    };
+    entries.push(entry);
+    try {
+      const release = await fetchLatestRelease(pkg, fetchImpl, token);
+      const version = parseUpstreamTag(release?.tag_name);
+      entry.version = version;
+      const desiredTag = `${pkg.name}-v${version}`;
+      entry.desiredTag = desiredTag;
+      const desiredAssets = await listAssets(repoSlug, desiredTag, token, fetchImpl);
+      const existingAssets = desiredAssets
+        .map((asset) => asset?.name)
+        .filter((name) => typeof name === 'string');
+      const publishedEntry = versionsState[pkg.name] ?? null;
+      const plan = planPackageWork({
+        pkg,
+        version,
+        publishedEntry,
+        existingAssets,
+      });
+      if (plan.status === 'skip') {
+        const entryVersion = publishedEntry.version;
+        const entryRevision = publishedEntry.revision;
+        const skipTag = `${pkg.name}-v${entryVersion}`;
+        const skipAssets = await listAssets(repoSlug, skipTag, token, fetchImpl);
+        const hasEntryAsset = skipAssets.some((asset) => {
+          const parsed = parseOwnAssetName(asset?.name, pkg);
+          return (
+            parsed !== null &&
+            parsed.version === entryVersion &&
+            parsed.revision === entryRevision
+          );
+        });
+        if (!hasEntryAsset) {
+          throw new Error(
+            `State error: no store assets in versions.json for package ${pkg.name} entry ${entryVersion}-${entryRevision}`,
+          );
+        }
+        entry.status = 'skipped';
+        continue;
+      }
+      if (plan.status === 'unchanged') {
+        entry.status = 'unchanged';
+        continue;
+      }
+      if (plan.missingArches.length === 0) {
+        entry.status = 'published';
+        entry.pendingStateUpdate = true;
+        continue;
+      }
+      const usable = [];
+      for (const arch of plan.missingArches) {
+        const asset = selectAsset(release, pkg, arch);
+        if (!asset) {
+          warn(
+            `Missing upstream asset for package ${pkg.name} architecture ${arch}; skipping architecture`,
+          );
+          continue;
+        }
+        usable.push({ arch, asset });
+      }
+      if (usable.length === 0) {
+        throw new Error(`No usable architectures remain for package ${pkg.name}`);
+      }
+      const packageWorkDir = mkdtempSync(join(workDir, `${pkg.name}-`));
+      const built = [];
+      try {
+        for (const { arch, asset } of usable) {
+          const rpm = await buildArchRpm({
+            root,
+            pkg,
+            version,
+            arch,
+            asset,
+            packageWorkDir,
+            outputDir,
+            fetchImpl,
+            token,
+            verifySignature,
+            signer,
+            publicKeyPath,
+          });
+          built.push(rpm);
+        }
+      } catch (error) {
+        for (const rpm of built) {
+          rmSync(rpm.rpmPath, { force: true });
+        }
+        throw error;
+      }
+      entry.rpms = built;
+      entry.planned = built.map((rpm) => ({
+        packageName: pkg.name,
+        tag: desiredTag,
+        name: rpm.assetName,
+        filePath: rpm.rpmPath,
+        digest: rpm.digest,
+      }));
+      entry.status = 'pending';
+    } catch (error) {
+      entry.errors.push(packageScopedError(pkg.name, error));
+      entry.status = 'failed';
+      entry.rpms = [];
+      entry.planned = [];
+      entry.pendingStateUpdate = false;
+    }
+  }
+
+  const plannedAssets = entries.flatMap((entry) => entry.planned);
+  let preflightResults;
+  try {
+    preflightResults = await preflightUploads(
+      repoSlug,
+      plannedAssets.map(({ packageName, tag, name, filePath }) => ({
+        packageName,
+        tag,
+        name,
+        filePath,
+      })),
+      token,
+      fetchImpl,
+    );
+  } catch (error) {
+    const message = error?.message ?? String(error);
+    for (const entry of entries) {
+      if (entry.planned.length > 0 || entry.pendingStateUpdate) {
+        entry.errors.push(message);
+        entry.status = 'failed';
+        entry.planned = [];
+        entry.pendingStateUpdate = false;
+      }
+    }
+    return {
+      packages: entries.map((entry) => ({
+        name: entry.name,
+        version: entry.version,
+        revision: entry.revision,
+        status: entry.status,
+        errors: entry.errors,
+        rpms: entry.rpms,
+      })),
+      errors: [message],
+    };
+  }
+
+  const actionByKey = new Map();
+  for (const item of preflightResults) {
+    actionByKey.set(`${item.packageName}\u0000${item.name}`, item.action);
+  }
+
+  for (const entry of entries) {
+    if (entry.planned.length === 0) {
+      continue;
+    }
+    const conflict = entry.planned.find((planned) => {
+      const existing = assetsState[planned.name];
+      return existing !== undefined && existing !== planned.digest;
+    });
+    if (conflict) {
+      const existingDigest = assetsState[conflict.name];
+      entry.errors.push(
+        `State conflict for asset ${conflict.name} in package ${entry.name}: assets.json digest ${existingDigest}, local digest ${conflict.digest}`,
+      );
+      entry.status = 'failed';
+      entry.planned = [];
+    }
+  }
+
+  for (const entry of entries) {
+    if (entry.planned.length === 0) {
+      continue;
+    }
+    let release;
+    try {
+      release = await ensureRelease(
+        repoSlug,
+        entry.desiredTag,
+        entry.desiredTag,
+        token,
+        fetchImpl,
+      );
+    } catch (error) {
+      entry.errors.push(packageScopedError(entry.name, error));
+      entry.status = 'failed';
+      entry.planned = [];
+      continue;
+    }
+    for (const planned of entry.planned) {
+      const key = `${entry.name}\u0000${planned.name}`;
+      const action = actionByKey.get(key) ?? 'upload';
+      if (action === 'skip') {
+        continue;
+      }
+      try {
+        const uploaded = await uploadAsset(
+          repoSlug,
+          release,
+          planned.filePath,
+          token,
+          fetchImpl,
+        );
+        const verified = await verifyUploadedAsset(
+          uploaded,
+          planned.digest,
+          token,
+          fetchImpl,
+        );
+        assetsState[planned.name] = verified;
+      } catch (error) {
+        entry.errors.push(packageScopedError(entry.name, error));
+      }
+    }
+  }
+
+  for (const entry of entries) {
+    if (entry.errors.length > 0) {
+      entry.status = 'failed';
+    } else if (entry.status === 'pending' || entry.status === 'published') {
+      entry.status = 'published';
+    }
+    if (entry.status === 'published') {
+      versionsState[entry.name] = {
+        version: entry.version,
+        revision: entry.pkg.revision,
+      };
+    }
+  }
+
+  return {
+    packages: entries.map((entry) => ({
+      name: entry.name,
+      version: entry.version,
+      revision: entry.revision,
+      status: entry.status,
+      errors: entry.errors,
+      rpms: entry.rpms,
+    })),
+    errors: [],
+  };
+}
+
+const apiAssetDigestPattern = /^sha256:[0-9a-f]{64}$/;
+
+export async function collectRetained({
+  repoSlug,
+  outputDir,
+  assetsState,
+  fetchImpl = fetch,
+  token,
+}) {
+  const releaseList = await listReleases(repoSlug, token, fetchImpl);
+  const releases = [];
+  for (const release of releaseList) {
+    const tag = release?.tag_name;
+    if (typeof tag !== 'string' || tag.length === 0) {
+      continue;
+    }
+    const assets = await listAssets(repoSlug, tag, token, fetchImpl);
+    releases.push({ ...release, assets });
+  }
+
+  const retained = [];
+  const missingPackages = [];
+  for (const pkg of packages) {
+    const versions = selectRetainedAssets(releases, pkg);
+    let count = 0;
+    for (const group of versions) {
+      for (const entry of group.assets) {
+        retained.push(entry);
+        count += 1;
+      }
+    }
+    if (count === 0) {
+      missingPackages.push(pkg.name);
+    }
+  }
+  if (missingPackages.length > 0) {
+    throw new Error(
+      `Packages with zero retained assets: ${missingPackages.join(', ')}`,
+    );
+  }
+
+  mkdirSync(outputDir, { recursive: true });
+  const rpms = [];
+  const expectedDigests = {};
+  for (const entry of retained) {
+    const { name, asset } = entry;
+    let expectedHex = assetsState[name];
+    if (expectedHex === undefined) {
+      const apiDigest = asset?.digest;
+      if (typeof apiDigest !== 'string' || !apiAssetDigestPattern.test(apiDigest)) {
+        throw new Error(
+          `Retained asset ${name} has no valid GitHub API digest: ${String(apiDigest)}`,
+        );
+      }
+      expectedHex = apiDigest.slice('sha256:'.length);
+      assetsState[name] = expectedHex;
+    }
+    const bytes = await downloadAsset(asset, token, fetchImpl);
+    const actualHex = createHash('sha256').update(bytes).digest('hex');
+    if (actualHex !== expectedHex) {
+      throw new Error(
+        `Retained asset ${name} digest mismatch: expected sha256:${expectedHex}, got sha256:${actualHex}`,
+      );
+    }
+    const rpmPath = join(outputDir, name);
+    writeFileSync(rpmPath, bytes);
+    rpms.push(rpmPath);
+    expectedDigests[name] = expectedHex;
+  }
+  return { rpms, expectedDigests };
+}
+
 export async function buildLocal({
   root,
   packageName,
@@ -486,10 +960,6 @@ export async function buildLocal({
     : packages;
   mkdirSync(outputDir, { recursive: true });
   mkdirSync(workDir, { recursive: true });
-  const upstreamKeyPath = join(root, 'pgp', 'upstream-release.asc');
-  const gpgEnv = signer?.gnupgHome
-    ? { ...process.env, GNUPGHOME: signer.gnupgHome }
-    : process.env;
 
   for (const pkg of selected) {
     try {
@@ -512,65 +982,21 @@ export async function buildLocal({
       const packageWorkDir = mkdtempSync(join(workDir, `${pkg.name}-`));
       const rpms = [];
       for (const { arch, asset } of usable) {
-        try {
-          const digest = validateDigest(asset.digest);
-          const archivePath = join(packageWorkDir, `${arch}.tar.gz`);
-          await downloadUpstream(
-            asset.browser_download_url,
-            archivePath,
-            fetchImpl,
-            token,
-          );
-          await verifySha256(archivePath, digest);
-          const extractDir = join(packageWorkDir, `${arch}-extract`);
-          extractTarball(archivePath, extractDir);
-          const { binaryPath, signaturePath, licensePath } = resolveExtracted(
-            extractDir,
-            pkg.binary,
-          );
-          await verifySignature({
-            binaryPath,
-            signaturePath,
-            keyPath: upstreamKeyPath,
-            fingerprint: pkg.upstreamFingerprint,
-          });
-          const rpmBuildDir = mkdtempSync(
-            join(packageWorkDir, `${arch}-build-`),
-          );
-          const builtPath = buildRpm({
-            pkg,
-            version,
-            release: pkg.revision,
-            arch,
-            binaryPath,
-            licensePath,
-            rootDir: join(root, 'packaging', pkg.name, 'root'),
-            workDir: rpmBuildDir,
-          });
-          inspectRpm(builtPath);
-          if (signer) {
-            if (!publicKeyPath) {
-              throw new Error(
-                'public key path is required when signing packages',
-              );
-            }
-            signRpm(builtPath, signer.keyId, gpgEnv);
-            verifyRpmSignature(builtPath, publicKeyPath);
-          }
-          const assetName = rpmFileName(pkg, version, pkg.revision, arch);
-          const rpmPath = join(outputDir, assetName);
-          copyFileSync(builtPath, rpmPath);
-          const digestHex = createHash('sha256')
-            .update(readFileSync(rpmPath))
-            .digest('hex');
-          rpms.push({ arch, assetName, rpmPath, digest: digestHex });
-        } catch (error) {
-          const message = error?.message ?? String(error);
-          if (message.startsWith(`${pkg.name} ${arch}`)) {
-            throw error;
-          }
-          throw new Error(`${pkg.name} ${arch}: ${message}`);
-        }
+        const rpm = await buildArchRpm({
+          root,
+          pkg,
+          version,
+          arch,
+          asset,
+          packageWorkDir,
+          outputDir,
+          fetchImpl,
+          token,
+          verifySignature,
+          signer,
+          publicKeyPath,
+        });
+        rpms.push(rpm);
       }
       results.push({
         name: pkg.name,
@@ -606,6 +1032,10 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     },
     assembleSiteImpl = assembleSite,
     verifySiteImpl = verifySite,
+    writeStateImpl = (targetRoot, versions, assets) => {
+      writeVersionsState(targetRoot, versions);
+      writeAssetsState(targetRoot, assets);
+    },
   } = deps;
 
   let workDir = null;
@@ -616,6 +1046,183 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     const args = parseArgs(argv, cwd);
     if (args.siteDir) {
       rmSync(args.siteDir, { recursive: true, force: true });
+    }
+    if (args.publish) {
+      const resultPath = args.resultFile ?? resolve(args.root, '.publish-result.json');
+      const writeRunResult = (published, packageMap, errors) => {
+        writeResultFile(resultPath, { published, packages: packageMap, errors });
+      };
+      const buildPackageMap = (packageResults) => {
+        const map = {};
+        const sorted = [...packageResults].sort((left, right) => {
+          if (left.name < right.name) {
+            return -1;
+          }
+          if (left.name > right.name) {
+            return 1;
+          }
+          return 0;
+        });
+        for (const result of sorted) {
+          map[result.name] = {
+            status: result.status,
+            errors: [...result.errors],
+          };
+        }
+        return map;
+      };
+      const printPackageErrors = (packageResults) => {
+        for (const result of packageResults) {
+          for (const error of result.errors) {
+            stderr.write(`${error}\n`);
+          }
+        }
+      };
+
+      try {
+        if (args.sign) {
+          signerInfo = createSigner(privateKey);
+        }
+      } catch (error) {
+        const message = error?.message ?? String(error);
+        writeRunResult(false, {}, [message]);
+        stderr.write(`${message}\n`);
+        return 1;
+      }
+
+      workDir = makeTempDir(tmpdir(), 'trusttunnel-rpm-work-');
+      outputDir = makeTempDir(tmpdir(), 'trusttunnel-rpm-output-');
+
+      let versionsState;
+      let assetsState;
+      try {
+        versionsState = readVersionsState(args.root);
+        assetsState = readAssetsState(args.root);
+      } catch (error) {
+        const message = error?.message ?? String(error);
+        writeRunResult(false, {}, [message]);
+        stderr.write(`${message}\n`);
+        return 1;
+      }
+
+      const publishResult = await publishPackages({
+        root: args.root,
+        versionsState,
+        assetsState,
+        outputDir,
+        workDir,
+        fetchImpl,
+        token,
+        verifySignature,
+        signer: signerInfo?.signer ?? null,
+        publicKeyPath: signerInfo?.publicKeyPath ?? null,
+      });
+
+      for (const result of publishResult.packages) {
+        for (const rpm of result.rpms) {
+          stdout.write(`${rpm.rpmPath}\n`);
+        }
+      }
+
+      const packageMap = buildPackageMap(publishResult.packages);
+      const runErrors = [...publishResult.errors];
+      if (runErrors.length > 0) {
+        writeRunResult(false, packageMap, runErrors);
+        for (const error of runErrors) {
+          stderr.write(`${error}\n`);
+        }
+        return 1;
+      }
+
+      const packageHasErrors = publishResult.packages.some(
+        (result) => result.errors.length > 0,
+      );
+      const siteWorkNeeded =
+        args.force ||
+        publishResult.packages.some((result) => result.status === 'published');
+
+      if (!siteWorkNeeded) {
+        writeRunResult(false, packageMap, runErrors);
+        if (packageHasErrors) {
+          printPackageErrors(publishResult.packages);
+          return 1;
+        }
+        return 0;
+      }
+
+      if (!args.siteDir) {
+        const message = '--site is required when a package is published';
+        runErrors.push(message);
+        writeRunResult(false, packageMap, runErrors);
+        stderr.write(`${message}\n`);
+        return 1;
+      }
+
+      const resolvedSiteDir = resolve(args.siteDir);
+      try {
+        temporarySiteDir = makeTempDir(
+          dirname(resolvedSiteDir),
+          `.${basename(resolvedSiteDir)}-verify-`,
+        );
+        const retained = await collectRetained({
+          repoSlug,
+          outputDir: join(outputDir, 'retained'),
+          assetsState,
+          fetchImpl,
+          token,
+        });
+        const archs = [
+          ...new Set(packages.flatMap((pkg) => Object.keys(pkg.arches))),
+        ];
+        const siteSigner = signerInfo
+          ? {
+              keyId: signerInfo.signer.keyId,
+              gnupgHome: signerInfo.signer.gnupgHome,
+              signRpms: false,
+            }
+          : null;
+        assembleSiteImpl({
+          rpms: retained.rpms,
+          expectedDigests: retained.expectedDigests,
+          siteDir: temporarySiteDir,
+          archs,
+          keyPath,
+          templatePath: join(args.root, 'templates', 'index.html'),
+          signer: siteSigner,
+          pagesUrl,
+        });
+        verifySiteImpl(temporarySiteDir, join(temporarySiteDir, keyPath));
+        renameSync(temporarySiteDir, resolvedSiteDir);
+        temporarySiteDir = null;
+      } catch (error) {
+        if (temporarySiteDir) {
+          rmSync(temporarySiteDir, { recursive: true, force: true });
+          temporarySiteDir = null;
+        }
+        const message = error?.message ?? String(error);
+        runErrors.push(message);
+        writeRunResult(false, packageMap, runErrors);
+        stderr.write(`${message}\n`);
+        return 1;
+      }
+
+      try {
+        writeStateImpl(args.root, versionsState, assetsState);
+      } catch (error) {
+        const message = error?.message ?? String(error);
+        runErrors.push(message);
+        writeRunResult(true, packageMap, runErrors);
+        stderr.write(`${message}\n`);
+        return 1;
+      }
+
+      stdout.write(`${resolvedSiteDir}\n`);
+      writeRunResult(true, packageMap, runErrors);
+      if (packageHasErrors) {
+        printPackageErrors(publishResult.packages);
+        return 1;
+      }
+      return runErrors.length > 0 ? 1 : 0;
     }
     if (args.sign) {
       signerInfo = createSigner(privateKey);
