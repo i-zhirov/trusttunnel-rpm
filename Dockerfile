@@ -12,7 +12,7 @@ RUN dnf install -y ca-certificates rpm-build rpm-sign createrepo_c gnupg2 nodejs
 
 WORKDIR /work
 
-COPY package.json .gitignore LICENSE Dockerfile ./
+COPY package.json .gitignore LICENSE README.md DEVELOPMENT.md Dockerfile ./
 COPY .github .github/
 COPY pgp pgp/
 COPY packaging packaging/
