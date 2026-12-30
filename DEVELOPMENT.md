@@ -70,15 +70,102 @@ Each release tarball contains a detached `.sig` file. The builder verifies the e
 
 ## First publish checklist
 
-`versions.json` and `assets.json` start missing or empty. The first run builds both packages for both architectures and creates the first releases.
+`versions.json` and `assets.json` start missing or empty. The first run builds both packages for both architectures and creates the first releases. Before you start, confirm that `npm test` and `bash scripts/test-integration.sh` pass on `master`. Perform these steps in order.
 
-1. Create the GitHub repository `i-zhirov/trusttunnel-rpm` with default branch `master`.
-2. Generate the signing key and store it in `RPM_REPO_GPG_PRIVATE_KEY`.
-3. Enable GitHub Pages with source GitHub Actions.
-4. Allow Actions to push to `master`.
-5. Run `publish.yml` manually with `force` set to true.
-6. Check `keys/trusttunnel.asc`, `trusttunnel.repo`, `repodata/repomd.xml`, `repodata/repomd.xml.asc`, and both packages in an AlmaLinux 8 and a Fedora 45 container.
-7. Announce the repository.
+### 1. Create the repository
+
+Create the GitHub repository `i-zhirov/trusttunnel-rpm` with default branch `master`. The repository must be public for GitHub Pages on a free plan. The workflow guard requires this exact slug and the `master` branch. Push the repository commits, including the workflow files, to `master` before you run the workflow.
+
+### 2. Generate the signing key and store the secret
+
+Run these commands in a temporary `GNUPGHOME`:
+
+```sh
+export GNUPGHOME="$(mktemp -d)"
+chmod 700 "$GNUPGHOME"
+gpg --batch --pinentry-mode loopback --passphrase "" --quick-generate-key "TrustTunnel RPM Repository Signing Key" rsa4096 sign never
+fingerprint="$(gpg --batch --with-colons --list-secret-keys | awk -F: '/^fpr:/ {print $10; exit}')"
+gpg --batch --pinentry-mode loopback --passphrase "" --armor --export-secret-keys "$fingerprint" > trusttunnel-rpm-signing-key.asc
+gpg --batch --export --armor "$fingerprint" > trusttunnel-rpm-signing-key.pub.asc
+printf 'Fingerprint: %s\n' "$fingerprint"
+```
+
+Store the armored private key, including the BEGIN and END lines, in the repository secret `RPM_REPO_GPG_PRIVATE_KEY`. Use Settings > Secrets and variables > Actions > New repository secret, or authenticate the GitHub CLI with `gh auth login` and run:
+
+```sh
+gh secret set RPM_REPO_GPG_PRIVATE_KEY --repo i-zhirov/trusttunnel-rpm < trusttunnel-rpm-signing-key.asc
+```
+
+Then remove the private key file and the temporary keyring:
+
+```sh
+rm trusttunnel-rpm-signing-key.asc
+gpgconf --kill all
+rm -rf "$GNUPGHOME"
+unset GNUPGHOME
+```
+
+Keep `trusttunnel-rpm-signing-key.pub.asc` and the printed fingerprint for verification. Never commit the private key.
+
+### 3. Enable Pages and workflow permissions
+
+1. Enable GitHub Pages with source GitHub Actions. In repository settings, use Settings > Pages > Build and deployment > Source: GitHub Actions.
+2. Allow Actions to push to `master`. In repository settings, use Settings > Actions > General > Workflow permissions > Read and write permissions. If branch protection or a ruleset protects `master`, allow `github-actions[bot]` to push to `master`.
+
+### 4. Run the publish workflow manually
+
+Run `publish.yml` manually with `force` set to true on the `master` branch:
+
+```sh
+gh workflow run publish.yml --repo i-zhirov/trusttunnel-rpm --ref master -f force=true
+```
+
+Or open Actions > Publish RPM repository > Run workflow, select `master`, set `force` to true, and start the run.
+
+Wait for the run to finish. A successful first publish:
+
+- builds both packages for `x86_64` and `aarch64` and uploads them to the GitHub Releases `trusttunnel-v<version>` and `trusttunnel-client-v<version>`;
+- deploys the site to https://i-zhirov.github.io/trusttunnel-rpm/;
+- commits `versions.json` and `assets.json` to `master` as `github-actions[bot]` with the message `chore: bump RPM package versions`;
+- dispatches the `test.yml` workflow.
+
+Confirm that the publish run and the dispatched test run both pass.
+
+### 5. Verify the site and packages
+
+Check the published files and compare the key fingerprint with the value from step 2:
+
+```sh
+curl -fsSL https://i-zhirov.github.io/trusttunnel-rpm/keys/trusttunnel.asc -o trusttunnel-rpm-key.asc
+gpg --show-keys --with-colons trusttunnel-rpm-key.asc
+curl -fsSI https://i-zhirov.github.io/trusttunnel-rpm/trusttunnel.repo
+curl -fsSI https://i-zhirov.github.io/trusttunnel-rpm/repodata/repomd.xml
+curl -fsSI https://i-zhirov.github.io/trusttunnel-rpm/repodata/repomd.xml.asc
+```
+
+The landing page at https://i-zhirov.github.io/trusttunnel-rpm/ must show the same fingerprint. `repodata/repomd.xml` and `repodata/repomd.xml.asc` must both return HTTP 200.
+
+Install both packages from the published repository in a clean AlmaLinux 8 container and a clean Fedora 45 container:
+
+```sh
+for image in almalinux:8 fedora:45; do
+  docker run --rm --platform linux/amd64 "$image" bash -euo pipefail -c '
+    curl -fsSL https://i-zhirov.github.io/trusttunnel-rpm/keys/trusttunnel.asc -o /etc/pki/rpm-gpg/RPM-GPG-KEY-trusttunnel
+    curl -fsSL https://i-zhirov.github.io/trusttunnel-rpm/trusttunnel.repo -o /etc/yum.repos.d/trusttunnel.repo
+    rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-trusttunnel
+    dnf makecache
+    dnf install -y trusttunnel-client trusttunnel
+    trusttunnel_endpoint --version
+    trusttunnel_client --version
+  '
+done
+```
+
+On an arm64 host, keep `--platform linux/amd64` so the amd64 packages install in the amd64 guest. Docker must have amd64 emulation available. On an amd64 host the flag is a no-op.
+
+### 6. Announce the repository
+
+Announce the repository. Include the landing page URL, install commands, and the repository key fingerprint. Keep the fingerprint from step 2 for users who verify the key out of band.
 
 ## Organization move checklist
 

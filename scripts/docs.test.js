@@ -223,6 +223,18 @@ test('development_first_publish', () => {
     'AlmaLinux 8',
     'Fedora 45',
     'Announce the repository.',
+    'Push the repository commits, including the workflow files, to `master` before you run the workflow.',
+    'gh secret set RPM_REPO_GPG_PRIVATE_KEY --repo i-zhirov/trusttunnel-rpm',
+    'Settings > Pages > Build and deployment > Source: GitHub Actions',
+    'Settings > Actions > General > Workflow permissions > Read and write permissions',
+    'gh workflow run publish.yml --repo i-zhirov/trusttunnel-rpm --ref master -f force=true',
+    'chore: bump RPM package versions',
+    'dispatches the `test.yml` workflow',
+    'repodata/repomd.xml.asc',
+    'gpg --show-keys --with-colons trusttunnel-rpm-key.asc',
+    'docker run --rm --platform linux/amd64 "$image"',
+    'trusttunnel_endpoint --version',
+    'trusttunnel_client --version',
   ]) {
     assert.ok(development.includes(term), `missing first publish term: ${term}`);
   }
