@@ -288,7 +288,7 @@ The unit file, spec, or scriptlet changes. Upstream has no new release.
   and `keys/trusttunnel.asc`. The `.repo` `baseurl` MUST be the site
   root.
 - **FR-020**: The builder MUST run
-  `createrepo_c --checksum sha256 --general-compress-type gzip`. It MUST
+  `createrepo_c --checksum sha256 --general-compress-type gz`. It MUST
   NOT use zchunk. It MUST keep the default hashed metadata filenames.
 - **FR-021**: The public repository key MUST be served at
   `keys/trusttunnel.asc` as an ASCII-armored export. The site MUST serve
@@ -1076,7 +1076,7 @@ exits 0. The workflow then skips deploy, commit, and test dispatch.
 - Signing order:
   1. Sign each `.rpm` with
      `rpmsign --addsign --define "_gpg_name <key id>"`.
-  2. Run `createrepo_c --checksum sha256 --general-compress-type gzip`
+  2. Run `createrepo_c --checksum sha256 --general-compress-type gz`
      over the site root.
   3. Sign `repodata/repomd.xml` with
      `gpg --batch --yes --local-user <key id> --digest-algo SHA256 --detach-sign --armor`
@@ -1234,7 +1234,7 @@ sudo dnf install trusttunnel-client trusttunnel
   keyPath, templatePath, signer, pagesUrl, versions })` verifies each
   `.rpm` SHA-256 against `expectedDigests`, copies the `.rpm` files to
   the site root, runs `createrepo_c --checksum sha256
-  --general-compress-type gzip`, exports the public key as
+  --general-compress-type gz`, exports the public key as
   `keys/trusttunnel.asc`, writes `trusttunnel.repo`, renders
   `templates/index.html`, and returns the site index summary. When
   signed, it signs each `.rpm` before `createrepo_c` and signs

@@ -79,11 +79,11 @@ verified repository from the packages, and the unit and local build tests
 cover layout, metadata, signature checks, retained asset handling, and
 failure guards.
 
-- **Status:** Unplanned
+- **Status:** Implemented
 - **Depends on:** Slice 2
 - **Requirements:** FR-006, FR-007, FR-019..022, FR-026, FR-048, SC-011
 - **Manual prerequisites:** —
-- **Plan:** —
+- **Plan:** [`plan-site-and-local-build.md`](plan-site-and-local-build.md)
 - **Done when:** A local run produces the flat signed site with the
   expected files, verification rejects bad checksums, bad metadata, bad
   signatures, missing digests, and missing upstream arch assets as
