@@ -1284,7 +1284,7 @@ sudo dnf install trusttunnel-client trusttunnel
      and commit still run for a healthy package.
   5. Read `.publish-result.json`. Fail immediately when the result file
      is missing. Set outputs `published` from the result, `changed` from
-     `git diff --quiet -- versions.json assets.json`, and `has_errors`
+     `git status --porcelain -- versions.json assets.json`, and `has_errors`
      from the result errors and the build step outcome.
   6. When `published`: configure Pages, upload the site artifact,
      deploy Pages.

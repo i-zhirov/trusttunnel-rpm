@@ -123,11 +123,11 @@ concurrency, secret handling, result-file steps, deploy, commit, and test
 dispatch, and the integration test validates installs on the target
 distributions and QEMU checks.
 
-- **Status:** Unplanned
+- **Status:** Implemented
 - **Depends on:** Slice 4
 - **Requirements:** FR-029..035, FR-047, SC-001..004, SC-007, SC-013
 - **Manual prerequisites:** —
-- **Plan:** —
+- **Plan:** [`plan-ci-and-workflows.md`](plan-ci-and-workflows.md)
 - **Done when:** Both workflows pass their contract tests, the integration
   test installs both packages through the signed repository on AlmaLinux
   8, 9, and 10 and Fedora 44 and 45, checks the missing-key negative case,
