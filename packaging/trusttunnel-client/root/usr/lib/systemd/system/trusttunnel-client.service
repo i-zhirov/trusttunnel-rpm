@@ -1,0 +1,22 @@
+[Unit]
+Description=TrustTunnel VPN client
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/trusttunnel_client --config /etc/trusttunnel/client.toml
+Restart=always
+RestartSec=5
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN
+PrivateDevices=no
+DeviceAllow=/dev/net/tun rw
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/etc/resolv.conf
+
+[Install]
+WantedBy=multi-user.target

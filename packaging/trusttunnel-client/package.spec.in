@@ -1,0 +1,56 @@
+%global _rpmformat 4
+%global _binary_payload w2.xzdio
+%global debug_package %{nil}
+%global _enable_debug_packages 0
+%global _build_id_links none
+%global __os_install_post %{nil}
+%global __arch_install_post %{nil}
+AutoReqProv: no
+
+Name: trusttunnel-client
+Version: @VERSION@
+Release: @RELEASE@
+Summary: TrustTunnel VPN client
+License: Apache-2.0
+URL: https://github.com/TrustTunnel/TrustTunnelClient
+Packager: TrustTunnel <devteam@adguard.com>
+Group: Unspecified
+Requires: ca-certificates, iproute
+Recommends: systemd-resolved
+
+%description
+TrustTunnel VPN client.
+
+%prep
+
+%build
+
+%install
+install -D -m 0755 %{_sourcedir}/trusttunnel_client %{buildroot}/usr/bin/trusttunnel_client
+install -D -m 0644 %{_sourcedir}/LICENSE %{buildroot}/usr/share/licenses/trusttunnel-client/LICENSE
+cp -a %{_sourcedir}/root/. %{buildroot}/
+
+%files
+%defattr(-,root,root,-)
+%attr(0755,root,root) /usr/bin/trusttunnel_client
+%attr(0644,root,root) /usr/lib/systemd/system/trusttunnel-client.service
+%dir %attr(0755,root,root) /etc/trusttunnel
+%config(noreplace) %attr(0600,root,root) /etc/trusttunnel/client.toml
+%license %attr(0644,root,root) /usr/share/licenses/trusttunnel-client/LICENSE
+%doc %attr(0644,root,root) /usr/share/doc/trusttunnel-client/README.md
+
+%post
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload >/dev/null 2>&1 || :
+  systemctl try-restart trusttunnel-client.service >/dev/null 2>&1 || :
+fi
+
+%preun
+if [ $1 -eq 0 ] && [ -d /run/systemd/system ]; then
+  systemctl stop trusttunnel-client.service >/dev/null 2>&1 || :
+fi
+
+%postun
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload >/dev/null 2>&1 || :
+fi

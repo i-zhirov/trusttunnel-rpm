@@ -1,0 +1,14 @@
+# TrustTunnel endpoint VPN configuration.
+#
+# Generate the configuration with:
+#   sudo trusttunnel_endpoint --setup-wizard
+#
+# Suggested files under /etc/trusttunnel/:
+#   credentials.toml  - client credentials
+#   rules.toml        - routing rules
+#   vpn.toml          - endpoint settings
+#   hosts.toml        - host list
+#   certificate.pem   - TLS certificate
+#   private_key.pem   - TLS private key
+#
+# Generated files must stay readable by group trusttunnel.

@@ -1,0 +1,6 @@
+# TrustTunnel client configuration.
+#
+# Generate the configuration with:
+#   sudo trusttunnel_client --setup-wizard --settings /etc/trusttunnel/client.toml
+#
+# Generated configs can contain credentials.
