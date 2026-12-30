@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { repoSlug } from './config.js';
+
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 
 function read(path) {
@@ -137,6 +139,8 @@ test('test_image_definition', () => {
     'package.json',
     '.gitignore',
     'LICENSE',
+    'README.md',
+    'DEVELOPMENT.md',
     'pgp',
     'packaging',
     'scripts',
@@ -310,7 +314,10 @@ test('publish_workflow', () => {
   assert.match(onBlock, /^\s+schedule:/m);
   assert.match(onBlock, /cron:\s*['"]0 6 \* \* \*['"]/);
 
-  assert.match(yaml, /github\.repository == 'i-zhirov\/trusttunnel-rpm'/);
+  assert.ok(
+    yaml.includes(`github.repository == '${repoSlug}'`),
+    `publish workflow guard must check ${repoSlug}`,
+  );
   assert.match(yaml, /github\.ref == 'refs\/heads\/master'/);
 
   const permissions = topLevelBlock(yaml, 'permissions');

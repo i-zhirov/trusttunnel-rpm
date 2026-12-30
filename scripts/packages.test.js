@@ -49,17 +49,34 @@ function loadConfig(env) {
   return JSON.parse(result.stdout.trim());
 }
 
-const defaults = {
-  repoSlug: 'i-zhirov/trusttunnel-rpm',
+const unchangedConfig = {
   defaultBranch: 'master',
-  repoUrl: 'https://github.com/i-zhirov/trusttunnel-rpm',
-  pagesUrl: 'https://i-zhirov.github.io/trusttunnel-rpm/',
   keyPath: 'keys/trusttunnel.asc',
-  keyUrl: 'https://i-zhirov.github.io/trusttunnel-rpm/keys/trusttunnel.asc',
   keyInstallPath: '/etc/pki/rpm-gpg/RPM-GPG-KEY-trusttunnel',
   repoFileName: 'trusttunnel.repo',
-  repoFileUrl: 'https://i-zhirov.github.io/trusttunnel-rpm/trusttunnel.repo',
 };
+
+function assertConfigDerivation(config) {
+  assert.match(config.repoSlug, /^[^/\s]+\/[^/\s]+$/);
+  const [owner, name] = config.repoSlug.split('/');
+  const repoUrl = `https://github.com/${config.repoSlug}`;
+  const pagesUrl = `https://${owner}.github.io/${name}/`;
+  const keyUrl = `${pagesUrl}keys/trusttunnel.asc`;
+  const repoFileUrl = `${pagesUrl}trusttunnel.repo`;
+  assert.equal(config.repoUrl, repoUrl);
+  assert.equal(config.pagesUrl, pagesUrl);
+  assert.equal(config.keyUrl, keyUrl);
+  assert.equal(config.repoFileUrl, repoFileUrl);
+  assert.deepEqual(config.templateValues, {
+    pagesUrl,
+    keyUrl,
+    keyInstallPath: unchangedConfig.keyInstallPath,
+    repoFileUrl,
+  });
+  for (const [key, value] of Object.entries(unchangedConfig)) {
+    assert.equal(config[key], value, `unexpected ${key}`);
+  }
+}
 
 test('package_manifest', () => {
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -139,16 +156,14 @@ test('upstream_key_fingerprint', { skip: !hasGpg ? 'gpg not on PATH' : false }, 
 
 test('config_defaults', () => {
   const config = loadConfig({ GITHUB_REPOSITORY: undefined });
-  for (const [key, value] of Object.entries(defaults)) {
-    assert.equal(config[key], value, `unexpected ${key}`);
-  }
+  assertConfigDerivation(config);
 });
 
 test('config_ignores_blank_github_repository', () => {
-  const config = loadConfig({ GITHUB_REPOSITORY: '   ' });
-  for (const [key, value] of Object.entries(defaults)) {
-    assert.equal(config[key], value, `unexpected ${key}`);
-  }
+  const blank = loadConfig({ GITHUB_REPOSITORY: '   ' });
+  const unset = loadConfig({ GITHUB_REPOSITORY: undefined });
+  assertConfigDerivation(blank);
+  assert.deepEqual(blank, unset);
 });
 
 test('config_reads_github_repository', () => {
@@ -171,13 +186,14 @@ test('config_reads_github_repository', () => {
 });
 
 test('config_template_values', () => {
-  const config = loadConfig({ GITHUB_REPOSITORY: undefined });
+  const config = loadConfig({ GITHUB_REPOSITORY: 'other/example' });
   assert.deepEqual(config.templateValues, {
     pagesUrl: config.pagesUrl,
     keyUrl: config.keyUrl,
     keyInstallPath: config.keyInstallPath,
     repoFileUrl: config.repoFileUrl,
   });
+  assert.equal(config.pagesUrl, 'https://other.github.io/example/');
 });
 
 test('manifest_contract', () => {
