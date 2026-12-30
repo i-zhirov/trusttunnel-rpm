@@ -4,7 +4,7 @@
 > slice with the `executing-plans` skill.
 
 - **Date**: 2026-12-30
-- **Status**: Approved
+- **Status**: Implemented
 - **Design**: [.sdd/specs/2026-12-30-trusttunnel-rpm/design.md](design.md)
 - **Strategy**: Cut the work along the design component boundaries so each
   slice has one verifiable layer and a small unit or contract test surface.
@@ -145,11 +145,11 @@ and the organization move. It does not change product code. It stands
 alone because the docs contract tests pin commands, URLs, key paths,
 fingerprints, and checklist content.
 
-- **Status:** Unplanned
+- **Status:** Implemented
 - **Depends on:** Slice 5
 - **Requirements:** FR-037, SC-008
 - **Manual prerequisites:** —
-- **Plan:** —
+- **Plan:** [`plan-docs-and-rollout.md`](plan-docs-and-rollout.md)
 - **Done when:** The documents cover every listed topic, the docs contract
   tests pass, and the organization move checklist names the config,
   guard, secret, Pages, and announcement steps.

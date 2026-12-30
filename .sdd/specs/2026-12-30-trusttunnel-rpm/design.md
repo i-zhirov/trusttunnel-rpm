@@ -1,7 +1,7 @@
 # TrustTunnel RPM repository — Design
 
 - **Date**: 2026-12-30
-- **Status**: Approved
+- **Status**: Implemented
 - **Input**: Package the TrustTunnel client and endpoint for RPM-based
   distributions in a custom repository on GitHub Pages, with automatic
   package updates in CI.
@@ -1444,8 +1444,9 @@ Scriptlet and build error rules:
   passphrase. Every `.rpm` is signed with the same key. The private key
   exists only in the Actions secret `RPM_REPO_GPG_PRIVATE_KEY` and is
   imported into a temporary keyring per run. The public key is served at
-  `keys/trusttunnel.asc`. The landing page and README show the
-  fingerprint so users can check the downloaded key.
+  `keys/trusttunnel.asc`. The landing page shows the fingerprint so users
+  can check the downloaded key. The README points to the landing page for
+  the fingerprint and shows how to inspect the downloaded key.
 - **User verification**: README uses a local key file in
   `/etc/pki/rpm-gpg/`, `rpm --import`, and a repository file with
   `gpgcheck=1` and `repo_gpgcheck=1`. dnf and rpm verify the metadata
@@ -1467,7 +1468,8 @@ Scriptlet and build error rules:
 - **Unit enablement**: Packages do not enable units. Installing a package
   never starts a VPN service or endpoint without user action.
 - **Trust on first use**: Users fetch the key over HTTPS from GitHub
-  Pages. The README fingerprint lets users verify the key out of band.
+  Pages. The landing page fingerprint lets users verify the key out of
+  band, and the README points to it.
 
 ## Non-Functional Requirements
 
