@@ -34,8 +34,8 @@ function identifyRpmFile(rpmPath) {
   return { pkg: { name }, arch: 'unknown' };
 }
 
-function spawnTool(command, args) {
-  const result = spawnSync(command, args, { encoding: 'utf8', env: process.env });
+function spawnTool(command, args, env = process.env) {
+  const result = spawnSync(command, args, { encoding: 'utf8', env });
   const output = `${result.stdout ?? ''}${result.stderr ?? ''}`.trim();
   return { result, output };
 }
@@ -318,13 +318,12 @@ export function buildRpm({
   return packagePath;
 }
 
-export function signRpm(rpmPath, keyId) {
-  const { result, output } = spawnTool('rpmsign', [
-    '--addsign',
-    '--define',
-    `_gpg_name ${keyId}`,
-    rpmPath,
-  ]);
+export function signRpm(rpmPath, keyId, env = process.env) {
+  const { result, output } = spawnTool(
+    'rpmsign',
+    ['--addsign', '--define', `_gpg_name ${keyId}`, rpmPath],
+    env,
+  );
   if (result.error) {
     throwToolError(rpmPath, 'rpmsign', result.error.message);
   }
