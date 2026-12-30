@@ -1,0 +1,7 @@
+.git
+.sdd
+site
+site-*
+.publish-result.json
+.integration-tmp.*
+node_modules

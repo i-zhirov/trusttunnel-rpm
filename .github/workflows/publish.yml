@@ -1,0 +1,160 @@
+name: Publish RPM repository
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild and deploy the site even when no package changed
+        type: boolean
+        default: false
+  schedule:
+    - cron: '0 6 * * *'
+
+permissions:
+  contents: write
+  actions: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: publish-rpm-repo
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'i-zhirov/trusttunnel-rpm' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: true
+
+      - name: Build the tools image
+        run: docker build --target tools -t trusttunnel-rpm-tools .
+
+      - name: Remove stale publish outputs
+        run: rm -rf site .publish-result.json
+
+      - name: Build and publish
+        id: build
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RPM_REPO_GPG_PRIVATE_KEY: ${{ secrets.RPM_REPO_GPG_PRIVATE_KEY }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          docker run --rm -i \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -w /work \
+            -e GITHUB_TOKEN \
+            -e GITHUB_REPOSITORY \
+            -e RPM_REPO_GPG_PRIVATE_KEY \
+            -e FORCE \
+            trusttunnel-rpm-tools \
+            bash -euo pipefail -s <<'CONTAINER_SCRIPT'
+          if [ -z "${RPM_REPO_GPG_PRIVATE_KEY}" ]; then
+            echo "RPM_REPO_GPG_PRIVATE_KEY is empty" >&2
+            exit 1
+          fi
+          GNUPGHOME="$(mktemp -d)"
+          chmod 0700 "$GNUPGHOME"
+          export GNUPGHOME
+          trap 'gpgconf --kill all || true; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$RPM_REPO_GPG_PRIVATE_KEY" | gpg --batch --import
+          npm test
+          build_args=(--root /work --site /work/site --publish --sign --result /work/.publish-result.json)
+          if [ "${FORCE}" = "true" ]; then
+            build_args+=(--force)
+          fi
+          node scripts/build-repo.js "${build_args[@]}"
+          CONTAINER_SCRIPT
+
+      - name: Read the publish result
+        id: result
+        if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+
+          const resultPath = './.publish-result.json';
+          if (!existsSync(resultPath)) {
+            console.error('Publish result file is missing');
+            process.exit(1);
+          }
+          const result = JSON.parse(readFileSync(resultPath, 'utf8'));
+          const packageErrors = Object.values(result.packages ?? {}).some(
+            (pkg) => Array.isArray(pkg?.errors) && pkg.errors.length > 0,
+          );
+          const topLevelErrors = Array.isArray(result.errors) && result.errors.length > 0;
+          const buildFailed = process.env.BUILD_OUTCOME !== 'success';
+          const changed =
+            execFileSync(
+              'git',
+              ['status', '--porcelain', '--', 'versions.json', 'assets.json'],
+              { encoding: 'utf8' },
+            ).trim() !== '';
+          const outputs = {
+            published: result.published === true,
+            changed,
+            has_errors: buildFailed || packageErrors || topLevelErrors,
+          };
+          for (const [name, value] of Object.entries(outputs)) {
+            appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${String(value)}\n`);
+          }
+          NODE
+
+      - name: Configure Pages
+        if: steps.result.outputs.published == 'true'
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b
+
+      - name: Upload Pages artifact
+        if: steps.result.outputs.published == 'true'
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        if: steps.result.outputs.published == 'true'
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
+
+      - name: Commit published state
+        if: steps.result.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add versions.json assets.json
+          git commit -m "chore: bump RPM package versions"
+          git push origin master
+
+      - name: Dispatch the test workflow
+        if: steps.result.outputs.published == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for attempt in 1 2 3; do
+            if gh workflow run test.yml --repo "$GITHUB_REPOSITORY" --ref master; then
+              exit 0
+            fi
+            echo "Dispatch attempt ${attempt} failed" >&2
+            sleep 5
+          done
+          echo "Failed to dispatch test.yml after 3 attempts" >&2
+          exit 1
+
+      - name: Fail on publish errors
+        if: always()
+        run: |
+          if [ "${{ steps.build.outcome }}" != "success" ] || [ "${{ steps.result.outputs.has_errors }}" = "true" ]; then
+            echo "Publish failed or reported errors" >&2
+            exit 1
+          fi
