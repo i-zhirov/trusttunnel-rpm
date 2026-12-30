@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { keyPath, pagesUrl } from './config.js';
 import {
   packages,
+  parseOwnAssetName,
   parseUpstreamTag,
   rpmFileName,
   selectAsset,
@@ -71,6 +72,9 @@ export function parseArgs(argv = [], cwd = process.cwd()) {
     siteDir: null,
     sign: false,
     packageName: null,
+    publish: false,
+    force: false,
+    resultFile: null,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
@@ -91,11 +95,155 @@ export function parseArgs(argv = [], cwd = process.cwd()) {
       }
       result.packageName = value;
       index += 1;
+    } else if (argument === '--publish') {
+      result.publish = true;
+    } else if (argument === '--force') {
+      result.force = true;
+    } else if (argument === '--result') {
+      const value = flagValue(argv, index, argument);
+      result.resultFile = resolve(cwd, value);
+      index += 1;
     } else {
       throw new Error(`unknown argument: ${argument}`);
     }
   }
+  if (result.packageName && result.publish) {
+    throw new Error('--package cannot be used with --publish');
+  }
+  if (result.publish && !result.sign) {
+    throw new Error('--publish requires --sign');
+  }
   return result;
+}
+
+const versionPattern = /^\d+\.\d+\.\d+$/;
+const assetDigestPattern = /^[0-9a-f]{64}$/;
+
+function readStateJson(filePath, label) {
+  if (!existsSync(filePath)) {
+    return {};
+  }
+  let raw;
+  try {
+    raw = readFileSync(filePath, 'utf8');
+  } catch (error) {
+    throw new Error(`Failed to read ${label} at ${filePath}: ${error.message}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`Invalid JSON in ${label} at ${filePath}: ${error.message}`);
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Invalid ${label} at ${filePath}: expected a JSON object`);
+  }
+  return parsed;
+}
+
+function validateVersionsState(state, source) {
+  if (state === null || typeof state !== 'object' || Array.isArray(state)) {
+    throw new Error(`Invalid versions.json state at ${source}: expected a JSON object`);
+  }
+  const knownNames = new Set(packages.map((pkg) => pkg.name));
+  const normalized = {};
+  for (const name of Object.keys(state)) {
+    if (!knownNames.has(name)) {
+      throw new Error(`Invalid package ${name} in versions.json at ${source}`);
+    }
+    const entry = state[name];
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new Error(
+        `Invalid entry for package ${name} in versions.json at ${source}: expected a JSON object`,
+      );
+    }
+    if (typeof entry.version !== 'string' || !versionPattern.test(entry.version)) {
+      throw new Error(
+        `Invalid version for package ${name} in versions.json at ${source}: ${String(entry.version)}`,
+      );
+    }
+    if (!Number.isInteger(entry.revision) || entry.revision < 1) {
+      throw new Error(
+        `Invalid revision for package ${name} in versions.json at ${source}: ${String(entry.revision)}`,
+      );
+    }
+    normalized[name] = { version: entry.version, revision: entry.revision };
+  }
+  return normalized;
+}
+
+export function readVersionsState(root) {
+  const filePath = join(root, 'versions.json');
+  const parsed = readStateJson(filePath, 'versions.json');
+  return validateVersionsState(parsed, filePath);
+}
+
+export function writeVersionsState(root, state) {
+  const filePath = join(root, 'versions.json');
+  const normalized = validateVersionsState(state, filePath);
+  const sorted = {};
+  for (const name of Object.keys(normalized).sort()) {
+    sorted[name] = normalized[name];
+  }
+  writeFileSync(filePath, `${JSON.stringify(sorted, null, 2)}\n`);
+}
+
+function validateAssetsState(state, source) {
+  if (state === null || typeof state !== 'object' || Array.isArray(state)) {
+    throw new Error(`Invalid assets.json state at ${source}: expected a JSON object`);
+  }
+  const normalized = {};
+  for (const name of Object.keys(state)) {
+    const isOwnAsset = packages.some((pkg) => parseOwnAssetName(name, pkg) !== null);
+    if (!isOwnAsset) {
+      throw new Error(
+        `Invalid asset ${name} in assets.json at ${source}: not a manifest package asset`,
+      );
+    }
+    const digest = state[name];
+    if (typeof digest !== 'string' || !assetDigestPattern.test(digest)) {
+      throw new Error(
+        `Invalid digest for asset ${name} in assets.json at ${source}: ${String(digest)}`,
+      );
+    }
+    normalized[name] = digest;
+  }
+  return normalized;
+}
+
+export function readAssetsState(root) {
+  const filePath = join(root, 'assets.json');
+  const parsed = readStateJson(filePath, 'assets.json');
+  return validateAssetsState(parsed, filePath);
+}
+
+export function writeAssetsState(root, state) {
+  const filePath = join(root, 'assets.json');
+  const normalized = validateAssetsState(state, filePath);
+  const sorted = {};
+  for (const name of Object.keys(normalized).sort()) {
+    sorted[name] = normalized[name];
+  }
+  writeFileSync(filePath, `${JSON.stringify(sorted, null, 2)}\n`);
+}
+
+function sortJsonKeys(value) {
+  if (Array.isArray(value)) {
+    return value.map(sortJsonKeys);
+  }
+  if (value !== null && typeof value === 'object') {
+    const sorted = {};
+    for (const key of Object.keys(value).sort()) {
+      sorted[key] = sortJsonKeys(value[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+export function writeResultFile(resultPath, result) {
+  mkdirSync(dirname(resultPath), { recursive: true });
+  writeFileSync(resultPath, `${JSON.stringify(sortJsonKeys(result), null, 2)}\n`);
 }
 
 export async function fetchLatestRelease(pkg, fetchImpl = fetch, token) {

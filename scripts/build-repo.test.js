@@ -23,9 +23,14 @@ import {
   fetchLatestRelease,
   main,
   parseArgs,
+  readAssetsState,
+  readVersionsState,
   resolveExtracted,
   verifySha256,
   verifyUpstreamSignature,
+  writeAssetsState,
+  writeResultFile,
+  writeVersionsState,
 } from './build-repo.js';
 import { verifySite } from './site.js';
 
@@ -117,6 +122,9 @@ test('cli_flags', () => {
     siteDir: null,
     sign: false,
     packageName: null,
+    publish: false,
+    force: false,
+    resultFile: null,
   });
 
   const parsed = parseArgs(
@@ -150,6 +158,211 @@ test('cli_flags', () => {
     assert.equal(error.message, 'unknown package: unknown-package');
     return true;
   });
+});
+
+test('cli_publish_flags', () => {
+  const cwd = join(root, 'scripts');
+  assert.deepEqual(parseArgs([], cwd), {
+    root: cwd,
+    siteDir: null,
+    sign: false,
+    packageName: null,
+    publish: false,
+    force: false,
+    resultFile: null,
+  });
+
+  const published = parseArgs(['--publish', '--sign'], cwd);
+  assert.equal(published.publish, true);
+  assert.equal(published.sign, true);
+
+  const forced = parseArgs(['--force'], cwd);
+  assert.equal(forced.force, true);
+
+  const withResult = parseArgs(['--result', 'out.json'], cwd);
+  assert.equal(withResult.resultFile, resolve(cwd, 'out.json'));
+
+  for (const flag of ['--root', '--site', '--package', '--result']) {
+    assert.throws(() => parseArgs([flag], cwd), (error) => {
+      assert.equal(error.message, `${flag} needs a value`);
+      return true;
+    });
+  }
+
+  assert.throws(() => parseArgs(['--unknown'], cwd), (error) => {
+    assert.equal(error.message, 'unknown argument: --unknown');
+    return true;
+  });
+
+  assert.throws(
+    () => parseArgs(['--package', 'trusttunnel', '--publish', '--sign'], cwd),
+    (error) => {
+      assert.ok(error.message.includes('--package'), error.message);
+      assert.ok(error.message.includes('--publish'), error.message);
+      return true;
+    },
+  );
+
+  assert.throws(() => parseArgs(['--publish'], cwd), (error) => {
+    assert.ok(error.message.includes('--publish'), error.message);
+    assert.ok(error.message.includes('--sign'), error.message);
+    return true;
+  });
+});
+
+test('state_versions_file', () => {
+  const directory = makeTempDir();
+  try {
+    assert.deepEqual(readVersionsState(directory), {});
+
+    const state = {
+      'trusttunnel-client': { version: '1.3.0', revision: 1 },
+      trusttunnel: { version: '1.3.1', revision: 2 },
+    };
+    writeVersionsState(directory, state);
+    const contents = readFileSync(join(directory, 'versions.json'), 'utf8');
+    assert.equal(
+      contents,
+      `${JSON.stringify(
+        {
+          trusttunnel: { version: '1.3.1', revision: 2 },
+          'trusttunnel-client': { version: '1.3.0', revision: 1 },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    assert.ok(contents.endsWith('\n'));
+    assert.equal(contents.includes('\t'), false);
+    assert.deepEqual(readVersionsState(directory), state);
+
+    writeFileSync(join(directory, 'versions.json'), '{not json');
+    assert.throws(() => readVersionsState(directory), (error) => {
+      assert.ok(error.message.includes('versions.json'), error.message);
+      return true;
+    });
+
+    const invalidCases = [
+      {
+        content: { 'unknown-package': { version: '1.3.0', revision: 1 } },
+        expected: 'unknown-package',
+      },
+      {
+        content: { trusttunnel: { version: '1.3', revision: 1 } },
+        expected: 'version',
+      },
+      {
+        content: { trusttunnel: { version: '1.3.0', revision: 1.5 } },
+        expected: 'revision',
+      },
+      {
+        content: { trusttunnel: { version: '1.3.0', revision: 0 } },
+        expected: 'revision',
+      },
+    ];
+    for (const invalid of invalidCases) {
+      writeFileSync(
+        join(directory, 'versions.json'),
+        JSON.stringify(invalid.content),
+      );
+      assert.throws(
+        () => readVersionsState(directory),
+        (error) => {
+          assert.ok(error.message.includes(invalid.expected), error.message);
+          return true;
+        },
+      );
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('state_assets_file', () => {
+  const directory = makeTempDir();
+  try {
+    assert.deepEqual(readAssetsState(directory), {});
+
+    const digestX86 = 'a'.repeat(64);
+    const digestArm = 'b'.repeat(64);
+    const state = {
+      'trusttunnel-client-1.3.0-1.x86_64.rpm': digestArm,
+      'trusttunnel-1.3.1-1.x86_64.rpm': digestX86,
+    };
+    writeAssetsState(directory, state);
+    const contents = readFileSync(join(directory, 'assets.json'), 'utf8');
+    assert.equal(
+      contents,
+      `${JSON.stringify(
+        {
+          'trusttunnel-1.3.1-1.x86_64.rpm': digestX86,
+          'trusttunnel-client-1.3.0-1.x86_64.rpm': digestArm,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    assert.ok(contents.endsWith('\n'));
+    assert.equal(contents.includes('\t'), false);
+    assert.deepEqual(readAssetsState(directory), state);
+
+    writeFileSync(join(directory, 'assets.json'), '{not json');
+    assert.throws(() => readAssetsState(directory), (error) => {
+      assert.ok(error.message.includes('assets.json'), error.message);
+      return true;
+    });
+
+    writeFileSync(
+      join(directory, 'assets.json'),
+      JSON.stringify({ 'unknown-1.3.0-1.x86_64.rpm': digestX86 }),
+    );
+    assert.throws(() => readAssetsState(directory), (error) => {
+      assert.ok(error.message.includes('unknown-1.3.0-1.x86_64.rpm'), error.message);
+      return true;
+    });
+
+    writeFileSync(
+      join(directory, 'assets.json'),
+      JSON.stringify({ 'trusttunnel-1.3.1-1.x86_64.rpm': 'not-a-digest' }),
+    );
+    assert.throws(() => readAssetsState(directory), (error) => {
+      assert.ok(error.message.includes('digest'), error.message);
+      assert.ok(error.message.includes('trusttunnel-1.3.1-1.x86_64.rpm'), error.message);
+      return true;
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('write_result_file', () => {
+  const directory = makeTempDir();
+  try {
+    const resultPath = join(directory, 'nested', 'results', 'result.json');
+    const result = {
+      published: false,
+      packages: { trusttunnel: { status: 'unchanged', errors: [] } },
+      errors: [],
+    };
+    writeResultFile(resultPath, result);
+    const contents = readFileSync(resultPath, 'utf8');
+    assert.equal(
+      contents,
+      `${JSON.stringify(
+        {
+          errors: [],
+          packages: { trusttunnel: { errors: [], status: 'unchanged' } },
+          published: false,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    assert.ok(contents.endsWith('\n'));
+    assert.deepEqual(JSON.parse(contents), result);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test('fetch_latest_release_request', async () => {
