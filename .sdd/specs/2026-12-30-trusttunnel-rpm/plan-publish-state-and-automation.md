@@ -5,7 +5,7 @@
 > Verify command passes.
 
 - **Date**: 2026-12-30
-- **Status**: In Progress
+- **Status**: Implemented
 - **Design**: [`design.md`](design.md)
 - **Roadmap**: [`roadmap.md`](roadmap.md) — slice: publish-state-and-automation
 - **Depends on**: site-and-local-build
@@ -66,7 +66,7 @@
         - Export `writeResultFile(resultPath, result) -> void` that creates the parent directory, writes sorted-key JSON with 2-space indent and a trailing newline.
     - **Verify:** `node --test scripts/build-repo.test.js` and `npm test`
 
-- [ ] **Task 2: Publish package planning and shared arch build helper**
+- [x] **Task 2: Publish package planning and shared arch build helper**
     - **Implements:** FR-025, design §Skip And Resume Logic, §`scripts/build-repo.js`, §Error Handling And Edge Cases
     - **Modify `scripts/build-repo.test.js`**
         - `plan_package_work` — imports `planPackageWork`. Asserts `skip` when upstream is older than the published entry, `skip` when upstream is equal and the manifest revision is lower, `unchanged` when the version and revision match and all expected arch assets exist, `build` with missing arches when an expected arch asset is missing, `build` with all expected arches when the published entry is missing, and `build` with no missing arches when the version or revision differs but all expected assets exist. Asserts `missingArches` is in manifest arch order.
@@ -75,7 +75,7 @@
         - Extract the per-arch build path from `buildLocal` into exported `buildArchRpm({ root, pkg, version, arch, asset, packageWorkDir, outputDir, fetchImpl, token, verifySignature, signer, publicKeyPath }) -> Promise<{ arch, assetName, rpmPath, digest }>`. It validates the digest, downloads, verifies SHA-256, extracts, resolves the binary/signature/license, verifies the upstream signature, builds with `buildRpm`, runs `inspectRpm`, signs with `signRpm` and verifies with `verifyRpmSignature` when a signer is given, copies to `outputDir/assetName`, hashes the copied file, and returns the result. Errors are prefixed with `<pkg.name> <arch>` when not already prefixed. `buildLocal` calls this helper and keeps its existing behavior.
     - **Verify:** `node --test scripts/build-repo.test.js` and `npm test`
 
-- [ ] **Task 3: Publish build, preflight, upload, and state update**
+- [x] **Task 3: Publish build, preflight, upload, and state update**
     - **Implements:** FR-024, FR-025, FR-028 (upload state), FR-038, SC-005, SC-009, SC-010, SC-012, design §Skip And Resume Logic, §Retention Selection, §`scripts/releases.js`, §Error Handling And Edge Cases
     - **Status map:** Package status mapping covers all four result statuses: `published`, `unchanged`, `skipped`, and `failed`.
     - **Modify `scripts/build-repo.test.js`**
@@ -106,7 +106,7 @@
         - Do not write state files in this function. Return package results and top-level errors. `rpms` includes only newly built rpms with `{ arch, assetName, rpmPath, digest }`.
     - **Verify:** `docker run --rm -v "$PWD:/work" -w /work trusttunnel-rpm-tools node --test scripts/build-repo.test.js` and `npm test`
 
-- [ ] **Task 4: Retained asset collection and verification**
+- [x] **Task 4: Retained asset collection and verification**
     - **Implements:** FR-027, FR-028, SC-010, SC-012, design §Retention Selection, §Data Model, §Error Handling And Edge Cases
     - **Modify `scripts/build-repo.test.js`**
         - `collect_retained_top_three` — mock store with own releases for four versions of one package (including multiple revisions and both arches), one version with only non-matching assets, one empty release, and one release for the other package. Calls `collectRetained` with complete `assetsState` and an output directory. Asserts only the top 3 versions are downloaded, every valid revision and arch asset inside them is included, other package assets are included, non-matching names are ignored, returned rpm paths have the asset basenames, expected digests match, and `assetsState` is unchanged.
@@ -120,7 +120,7 @@
         - Throw an error naming every manifest package with zero retained assets before returning. Return the flat rpm path list and `expectedDigests` map keyed by asset name.
     - **Verify:** `node --test scripts/build-repo.test.js` and `npm test`
 
-- [ ] **Task 5: Publish main flow, site deployment, state writes, and result file**
+- [x] **Task 5: Publish main flow, site deployment, state writes, and result file**
     - **Implements:** FR-024, FR-025, FR-028, FR-038..041, SC-005, SC-009, SC-010, SC-012, design §Data Flow, §Component Interfaces (`scripts/build-repo.js`), §Error Handling And Edge Cases
     - **Modify `scripts/build-repo.test.js`**
         - Extend the mock store helper for downloads by asset name and for verifying upload requests. Add a helper `createTempRoot({ versions, assets })` that creates a temporary directory with copies of the repository `packaging`, `pgp`, and `templates` directories and writes `versions.json` and `assets.json` when provided, so publish tests never write state into the repository root.

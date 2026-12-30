@@ -101,7 +101,7 @@ stands alone because the publish flow is tested with a fake GitHub API and
 local fixtures, and the state files and result file are checked against
 the design contracts.
 
-- **Status:** In Progress
+- **Status:** Implemented
 - **Depends on:** Slice 3
 - **Requirements:** FR-024, FR-025, FR-028, FR-038..041, SC-005, SC-009, SC-010, SC-012
 - **Manual prerequisites:** —
