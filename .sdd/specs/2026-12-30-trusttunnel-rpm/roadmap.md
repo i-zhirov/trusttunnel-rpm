@@ -101,11 +101,11 @@ stands alone because the publish flow is tested with a fake GitHub API and
 local fixtures, and the state files and result file are checked against
 the design contracts.
 
-- **Status:** Unplanned
+- **Status:** In Progress
 - **Depends on:** Slice 3
 - **Requirements:** FR-024, FR-025, FR-028, FR-038..041, SC-005, SC-009, SC-010, SC-012
 - **Manual prerequisites:** —
-- **Plan:** —
+- **Plan:** [`plan-publish-state-and-automation.md`](plan-publish-state-and-automation.md)
 - **Done when:** The publish tests cover conflict preflight, upload
   verification, skip and resume, retention, state updates, result file
   shape, package isolation, and failure guards, and a failed package does
