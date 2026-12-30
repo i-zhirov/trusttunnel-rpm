@@ -1,3 +1,4 @@
+# Publishes the signed RPM repository on a daily schedule and on manual dispatch.
 name: Publish RPM repository
 
 on:
